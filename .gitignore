@@ -1,0 +1,18 @@
+# Python & Sanal Ortam
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# PyCharm & macOS
+.idea/
+.DS_Store
+
+# Büyük Veri Setleri (Sadece metadata.csv repoda tutulur)
+data/raw/
+data/processed/
+data/masks/
+
+# Geçici önbellek dosyaları
+*.pkl
+*.npz
