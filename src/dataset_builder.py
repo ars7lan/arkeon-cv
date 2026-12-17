@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+import re
 from pathlib import Path
 import cv2
 import pandas as pd
@@ -16,20 +19,33 @@ def detect_coin_side(file_path: Path) -> str:
     full_lower = file_path.as_posix().lower()
 
     if (
-        stem_lower.endswith(("_o", "_obv", "-o", "-obv"))
+        stem_lower.endswith(("_o", "_obv", "-o", "-obv", "_on", "-on"))
         or "obverse" in full_lower
         or "on_" in stem_lower
     ):
         return "obverse"
 
     if (
-        stem_lower.endswith(("_r", "_rev", "-r", "-rev"))
+        stem_lower.endswith(("_r", "_rev", "-r", "-rev", "_arka", "-arka"))
         or "reverse" in full_lower
         or "arka_" in stem_lower
     ):
         return "reverse"
 
     return "unknown"
+
+
+def extract_specimen_id(file_path: Path, source_name: str) -> str:
+    """Aynı sikkenin ön ve arka yüzünü eşlemek için ortak bir sikke kimliği üretir."""
+    stem_lower = file_path.stem.lower()
+    if source_name == "corpus_nummorum":
+        m = re.search(r"(cn_coin_\d+)", stem_lower)
+        if m:
+            return m.group(1)
+
+    cleaned = re.sub(r"(_|-)(obverse|reverse|obv|rev|on|arka|o|r)$", "", stem_lower)
+    cleaned = re.sub(r"^(obverse|reverse|obv|rev|on|arka)(_|-)", "", cleaned)
+    return cleaned or stem_lower
 
 
 def scan_dataset_source(source_dir: Path, source_name: str) -> list[dict]:
@@ -46,8 +62,12 @@ def scan_dataset_source(source_dir: Path, source_name: str) -> list[dict]:
         all_files = sorted([f for f in class_dir.rglob("*") if f.is_file()])
 
         for file_path in all_files:
-            # macOS gizli dosyalarını (.DS_Store vb.) atla
             if file_path.name.startswith("."):
+                continue
+
+            name_lower = file_path.name.lower()
+            if "platzhalter" in name_lower or "placeholder" in name_lower:
+                print(f"[ATLANDI - Yer tutucu] {file_path.name}")
                 continue
 
             suffix = file_path.suffix.lower()
@@ -65,11 +85,13 @@ def scan_dataset_source(source_dir: Path, source_name: str) -> list[dict]:
 
             height, width = img.shape[:2]
             side = detect_coin_side(file_path)
+            specimen_id = extract_specimen_id(file_path, source_name)
             rel_path = file_path.relative_to(PROJECT_ROOT).as_posix()
 
             records.append({
                 "source": source_name,
                 "class_id": class_id,
+                "specimen_id": specimen_id,
                 "filename": file_path.name,
                 "side": side,
                 "width": width,
@@ -82,22 +104,23 @@ def scan_dataset_source(source_dir: Path, source_name: str) -> list[dict]:
 
 
 def assign_splits(df: pd.DataFrame, test_ratio: float = 0.30, seed: int = 42) -> pd.DataFrame:
-    """Her sınıfı kendi içinde Referans (Galeri) ve Test (Sorgu) olarak böler."""
+    """Her sınıfı sikke çifti (specimen_id) bazında Referans ve Test olarak böler."""
     if df.empty:
         return df
 
     df = df.copy()
     for (_, _), group in df.groupby(["source", "class_id"]):
-        indices = group.index.tolist()
-        if len(indices) < 2:
-            df.loc[indices, "split"] = "reference"
+        specimens = sorted(group["specimen_id"].unique().tolist())
+        if len(specimens) < 2:
+            df.loc[group.index, "split"] = "reference"
             continue
 
-        ref_idx, test_idx = train_test_split(
-            indices, test_size=test_ratio, random_state=seed
+        ref_specs, test_specs = train_test_split(
+            specimens, test_size=test_ratio, random_state=seed
         )
-        df.loc[ref_idx, "split"] = "reference"
-        df.loc[test_idx, "split"] = "test"
+        ref_set = set(ref_specs)
+        for idx, spec_id in zip(group.index, group["specimen_id"]):
+            df.loc[idx, "split"] = "reference" if spec_id in ref_set else "test"
 
     return df
 
@@ -127,11 +150,13 @@ def build_metadata() -> None:
         ref_count = int((group["split"] == "reference").sum())
         test_count = int((group["split"] == "test").sum())
         side_counts = group["side"].value_counts().to_dict()
+        min_per_class = int(group.groupby("class_id").size().min())
 
         print(f"Kaynak: {source}")
-        print(f"  - Sınıf Sayısı   : {num_classes}")
-        print(f"  - Toplam Görüntü : {total_imgs} (Referans: {ref_count} | Test: {test_count})")
-        print(f"  - Yüz Dağılımı   : {side_counts}")
+        print(f"  - Sınıf Sayısı       : {num_classes}")
+        print(f"  - Toplam Görüntü     : {total_imgs} (Referans: {ref_count} | Test: {test_count})")
+        print(f"  - Sınıf Başı Minimum : {min_per_class} görüntü")
+        print(f"  - Yüz Dağılımı       : {side_counts}")
     print("=" * 60)
     print(f"Envanter kaydedildi: {METADATA_PATH}")
 
